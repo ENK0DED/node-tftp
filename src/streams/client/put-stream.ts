@@ -99,7 +99,7 @@ export class PutStream extends Writable {
         this.emit('stats', stats);
         resolve(writer);
       };
-    // oxlint-disable-next-line promise/prefer-await-to-then
+      // oxlint-disable-next-line promise/prefer-await-to-then
     }).finally(() => {
       this.writerReady = undefined;
     });

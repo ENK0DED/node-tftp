@@ -182,7 +182,7 @@ export class PutStream extends Writable {
 
       // oxlint-disable-next-line promise/prefer-await-to-then
       writer.start().catch(reject);
-    // oxlint-disable-next-line promise/prefer-await-to-then
+      // oxlint-disable-next-line promise/prefer-await-to-then
     }).finally(() => {
       this.writerReady = undefined;
     });

@@ -4,7 +4,7 @@ import type { RemoteInfo, Socket } from 'node:dgram';
 import { once } from 'node:events';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import path from 'node:path';
 import { Writable } from 'node:stream';
 import { promisify } from 'node:util';
 
@@ -62,10 +62,10 @@ const safeClose = async (server: { close(): Promise<void> }) => {
 };
 
 beforeAll(async () => {
-  scratchRoot = await mkdtemp(join(tmpdir(), 'tftp-rfc-tests-'));
-  serverRoot = join(scratchRoot, 'server');
+  scratchRoot = await mkdtemp(path.join(tmpdir(), 'tftp-rfc-tests-'));
+  serverRoot = path.join(scratchRoot, 'server');
   await mkdir(serverRoot, { recursive: true });
-  await writeFile(join(serverRoot, 'small.bin'), fixture);
+  await writeFile(path.join(serverRoot, 'small.bin'), fixture);
 });
 
 afterAll(async () => {
@@ -613,6 +613,31 @@ describe('server RFC compliance', () => {
     } finally {
       await server.close();
       await closeSocket(rogueSocket);
+      await closeSocket(clientSocket);
+    }
+  });
+
+  test('a partial ACK retransmits the last block and fails cleanly if no final ACK arrives', async () => {
+    const port = allocPort();
+    const clientSocket = await bindSocket(createSocket('udp4'), 0);
+    const server = new tftp.Server({ host: '127.0.0.1', port, retries: 1, root: serverRoot, timeout: 1, windowSize: 4 });
+    await writeFile(path.join(serverRoot, 'partial.bin'), Buffer.alloc(2770));
+    await server.listen();
+    try {
+      const options = tftp.createOptions({ blockSize: 1468, timeout: 1, windowSize: 4 }, 'client');
+      await sendOnSocket(clientSocket, tftp.packets.rrq.serialize('partial.bin', options), port, '127.0.0.1');
+      const { rinfo } = await receiveMessage(clientSocket);
+      await sendOnSocket(clientSocket, tftp.packets.ack.serialize(0), rinfo.port, rinfo.address);
+      for (const block of [1, 2]) {
+        const { message } = await receiveMessage(clientSocket);
+        expect(tftp.packets.data.deserialize(message, 1468).block).toBe(block);
+      }
+      await sendOnSocket(clientSocket, tftp.packets.ack.serialize(1), rinfo.port, rinfo.address);
+      const retry = await receiveMessage(clientSocket);
+      expect(tftp.packets.data.deserialize(retry.message, 1468).block).toBe(2);
+      await expect(server.close()).rejects.toThrow(tftp.errors.ETIME.message);
+    } finally {
+      await safeClose(server);
       await closeSocket(clientSocket);
     }
   });

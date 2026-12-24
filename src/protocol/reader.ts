@@ -1,13 +1,10 @@
-// oxlint-disable unicorn/no-null
 import type { DataPacket, TransferStats } from '../../types/index.js';
-import { DEFAULT_BLOCK_SIZE, DEFAULT_WINDOW_SIZE, MAX_BLOCK } from './constants.js';
+import { BLOCK_ROLLOVER, DEFAULT_BLOCK_SIZE, DEFAULT_WINDOW_SIZE, MAX_BLOCK } from './constants.js';
 import type { Request } from './request.js';
 
 // oxlint-disable-next-line typescript/no-explicit-any
 type RequestBase = abstract new (...args: any[]) => Request;
 type IncomingDataGuard = { rejectIncomingData?: (data: Buffer) => unknown };
-
-const sortByBlock = (a: DataPacket, b: DataPacket) => a.block - b.block;
 
 /**
  * Mixin that turns any `Request` subclass (`ClientRequest` for the client side,
@@ -33,30 +30,19 @@ export const createReader = <TBase extends RequestBase>(Base: TBase) => {
   abstract class Reader extends Base {
     blockSize = DEFAULT_BLOCK_SIZE;
     windowSize = DEFAULT_WINDOW_SIZE;
-    windowStart = 1;
-    windowEnd = DEFAULT_WINDOW_SIZE;
-    pending = DEFAULT_WINDOW_SIZE;
-    windowBlocksIndex: Record<number, true> = Object.create(null);
-    windowBlocks: DataPacket[] = [];
-    lastReceived = false;
-    oackReceived: boolean | null = null;
-    firstWindow = true;
-    mayRollover = false;
-    rolloverFix = 0;
-    windowStartRollovered = false;
+    rollover = 0;
+    nextBlock = 1;
+    lastDelivered = 0;
+    unacknowledged = 0;
+    windowBlocks = new Map<number, Buffer>();
     noMoreData = false;
     readerTimer = this.createRetransmitter();
 
+    // A timeout acknowledges only the contiguous prefix. Keep out-of-order
+    // packets buffered so their retransmissions are never counted twice.
     retransmitHandler = () => {
-      const block = this.blockToRetransmit();
-
-      if (block > 0) {
-        this.windowStart = block === MAX_BLOCK ? 1 : block + 1;
-        this.lastReceived = false;
-        this.notifyWindow(block);
-      }
-
-      this.sendAck(block);
+      this.unacknowledged = 0;
+      this.sendAck(this.lastDelivered);
     };
 
     // oxlint-disable class-methods-use-this, no-empty-function
@@ -82,125 +68,24 @@ export const createReader = <TBase extends RequestBase>(Base: TBase) => {
       this.onError(error);
     }
 
-    handleReady(stats: TransferStats, _rollover: number, oack?: boolean) {
+    handleReady(stats: TransferStats, rollover: number) {
       this.windowSize = stats.windowSize;
-      this.pending = stats.windowSize;
-      this.windowEnd = stats.windowSize;
       this.blockSize = stats.blockSize;
-
+      this.rollover = rollover;
       this.readerTimer.start(this.retransmitHandler);
-      this.oackReceived = oack ?? null;
-
       this.onStats(stats);
     }
 
-    blockToRetransmit() {
-      if (!this.windowBlocks.length) {
-        if (this.oackReceived) {
-          return 0;
-        }
-
-        if (this.windowStart === 0 || (this.windowStart === 1 && !this.firstWindow)) {
-          return MAX_BLOCK;
-        }
-
-        return this.windowStart - 1;
-      }
-
-      this.sortWindow();
-
-      let last = this.windowStart - 1;
-
-      for (const windowBlock of this.windowBlocks) {
-        if (last + 1 !== windowBlock.block) {
-          return last === -1 || (this.mayRollover && last === 0) ? MAX_BLOCK : last;
-        }
-
-        last += 1;
-
-        if (last === MAX_BLOCK) {
-          return MAX_BLOCK;
-        }
-      }
-
-      return last;
-    }
-
-    sortWindow() {
-      if (this.mayRollover) {
-        const preRoll: DataPacket[] = [];
-        const postRoll: DataPacket[] = [];
-
-        for (const entry of this.windowBlocks) {
-          (entry.block >= this.windowStart ? preRoll : postRoll).push(entry);
-        }
-
-        preRoll.sort(sortByBlock);
-        postRoll.sort(sortByBlock);
-        this.windowBlocks = [...preRoll, ...postRoll];
-        return;
-      }
-
-      this.windowBlocks.sort(sortByBlock);
-    }
-
-    notifyWindow(block?: number) {
-      let arr: DataPacket[]; // oxlint-disable-line init-declarations
-
-      // TFTP block numbers start at 1, so 0 is never a valid data block here.
-      if (block) {
-        let index = -1;
-
-        for (let i = 0; i < this.windowBlocks.length; i += 1) {
-          if (this.windowBlocks[i].block === block) {
-            index = i;
-            break;
-          }
-        }
-
-        arr = index === -1 ? [] : this.windowBlocks.slice(0, index + 1);
-      } else {
-        arr = this.windowBlocks;
-      }
-
-      for (const message of arr) {
-        if (message.data.length) {
-          this.onData(message.data);
-        }
-      }
-
-      if (this.lastReceived) {
-        this.noMoreData = true;
-        return this.closeSocket();
-      }
-
-      this.pending = this.windowSize;
-      this.windowBlocks = [];
-      this.windowBlocksIndex = Object.create(null);
-      this.oackReceived = false;
-      this.firstWindow = false;
-    }
-
     handleData(message: DataPacket) {
-      if (this.noMoreData) {
+      const { block } = message;
+      if (this.noMoreData || block < this.rollover || this.windowBlocks.has(block)) {
         return;
       }
 
-      if (message.block === 0 && this.rolloverFix === 0) {
-        this.rolloverFix = 1;
-
-        if (this.windowStartRollovered) {
-          this.windowStart -= 1;
-        }
-
-        this.windowEnd -= 1;
-      }
-
-      if (!this.mayRollover && (message.block < this.windowStart || message.block > this.windowEnd)) {
-        return;
-      }
-
-      if (this.windowBlocksIndex[message.block]) {
+      // Block numbers wrap to either 0 or 1, as negotiated in the OACK.
+      const modulus = BLOCK_ROLLOVER - this.rollover;
+      const offset = (block - this.nextBlock + modulus) % modulus;
+      if (offset >= this.windowSize - this.unacknowledged) {
         return;
       }
 
@@ -211,40 +96,33 @@ export const createReader = <TBase extends RequestBase>(Base: TBase) => {
         return;
       }
 
-      this.windowBlocksIndex[message.block] = true;
-      this.windowBlocks.push(message);
-
-      if (message.data.length < this.blockSize) {
-        this.pending = message.block - this.windowStart + 1 - this.windowBlocks.length;
-        this.lastReceived = true;
-      } else {
-        this.pending -= 1;
-      }
-
-      if (!this.pending) {
-        this.readerTimer.reset();
-        this.readerTimer.start(this.retransmitHandler);
-
-        if (this.windowSize > 1) {
-          this.sortWindow();
+      this.windowBlocks.set(block, message.data);
+      while (true) {
+        const data = this.windowBlocks.get(this.nextBlock);
+        if (!data) {
+          return;
         }
 
-        this.windowStart += this.windowSize;
-
-        if (this.windowStart > MAX_BLOCK) {
-          this.windowStartRollovered = true;
-          this.windowStart -= MAX_BLOCK + this.rolloverFix;
+        this.windowBlocks.delete(this.nextBlock);
+        this.lastDelivered = this.nextBlock;
+        this.nextBlock = this.nextBlock === MAX_BLOCK ? this.rollover : this.nextBlock + 1;
+        this.unacknowledged += 1;
+        if (data.length) {
+          this.onData(data);
         }
 
-        this.windowEnd = this.windowStart + this.windowSize - 1;
-        this.mayRollover = this.windowEnd > MAX_BLOCK;
-
-        if (this.mayRollover) {
-          this.windowEnd -= MAX_BLOCK + this.rolloverFix;
+        this.noMoreData = data.length < this.blockSize;
+        if (this.noMoreData || this.unacknowledged === this.windowSize) {
+          this.readerTimer.reset();
+          this.unacknowledged = 0;
+          this.sendAck(this.lastDelivered);
+          if (this.noMoreData) {
+            this.closeSocket();
+          } else {
+            this.readerTimer.start(this.retransmitHandler);
+          }
+          return;
         }
-
-        this.sendAck(this.windowBlocks[this.windowBlocks.length - 1].block);
-        this.notifyWindow();
       }
     }
   }

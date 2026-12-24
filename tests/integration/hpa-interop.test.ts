@@ -5,18 +5,18 @@ import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { allocPortRange, readTransfer, readWhenComplete, startServer, tftp } from '../helpers.js';
 
 const allocPort = allocPortRange(1);
 
-const REPO_ROOT = join(import.meta.dir, '..', '..');
-const HPA_DIR = join(REPO_ROOT, '.tftp-hpa-bin');
-const HPA_TFTP = join(HPA_DIR, 'tftp');
-const HPA_TFTPD = join(HPA_DIR, 'tftpd');
-const HPA_BUILD = join(REPO_ROOT, 'tests', 'hpa-build.sh');
+const REPO_ROOT = path.join(import.meta.dir, '..', '..');
+const HPA_DIR = path.join(REPO_ROOT, '.tftp-hpa-bin');
+const HPA_TFTP = path.join(HPA_DIR, 'tftp');
+const HPA_TFTPD = path.join(HPA_DIR, 'tftpd');
+const HPA_BUILD = path.join(REPO_ROOT, 'tests', 'hpa-build.sh');
 
 const ensureHpaBinaries = () => {
   if (existsSync(HPA_TFTP) && existsSync(HPA_TFTPD)) {
@@ -112,15 +112,15 @@ let serverRoot: string;
 let clientRoot: string;
 
 beforeAll(async () => {
-  scratchRoot = await mkdtemp(join(tmpdir(), 'tftp-hpa-tests-'));
-  serverRoot = join(scratchRoot, 'server');
-  clientRoot = join(scratchRoot, 'client');
+  scratchRoot = await mkdtemp(path.join(tmpdir(), 'tftp-hpa-tests-'));
+  serverRoot = path.join(scratchRoot, 'server');
+  clientRoot = path.join(scratchRoot, 'client');
   await mkdir(serverRoot, { recursive: true });
   await mkdir(clientRoot, { recursive: true });
 
   for (const [name, contents] of Object.entries(fixtures)) {
-    await writeFile(join(serverRoot, `${name}.bin`), contents);
-    await writeFile(join(clientRoot, `${name}.bin`), contents);
+    await writeFile(path.join(serverRoot, `${name}.bin`), contents);
+    await writeFile(path.join(clientRoot, `${name}.bin`), contents);
   }
 });
 
@@ -140,9 +140,9 @@ describe('tftp-hpa reference smoke test', () => {
     const handle = await startHpaServer(serverRoot, port);
 
     try {
-      const result = await runHpaClient(port, `get ${join(serverRoot, 'small.bin')} smoke.bin`, clientRoot);
+      const result = await runHpaClient(port, `get ${path.join(serverRoot, 'small.bin')} smoke.bin`, clientRoot);
       expect(result.code).toBe(0);
-      const actual = await readFile(join(clientRoot, 'smoke.bin'));
+      const actual = await readFile(path.join(clientRoot, 'smoke.bin'));
       expect(Buffer.compare(actual, fixtures.small)).toBe(0);
     } finally {
       await stopHpaServer(handle);
@@ -158,7 +158,7 @@ describe.skipIf(!hpaAvailable)('hpa client → new server', () => {
     try {
       const result = await runHpaClient(port, `get ${name}.bin hpa-get-${name}.bin`, clientRoot);
       expect(result.code).toBe(0);
-      const actual = await readFile(join(clientRoot, `hpa-get-${name}.bin`));
+      const actual = await readFile(path.join(clientRoot, `hpa-get-${name}.bin`));
       expect(Buffer.compare(actual, fixtures[name])).toBe(0);
     } finally {
       await server.close();
@@ -167,7 +167,7 @@ describe.skipIf(!hpaAvailable)('hpa client → new server', () => {
 
   test.each(fixtureKeys)('uploads "%s.bin" via tftp-hpa client', async (name) => {
     const port = allocPort();
-    const writeRoot = join(scratchRoot, `hpa-put-${name}`);
+    const writeRoot = path.join(scratchRoot, `hpa-put-${name}`);
     await mkdir(writeRoot, { recursive: true });
     const server = await startServer({ port, root: writeRoot });
 
@@ -175,7 +175,7 @@ describe.skipIf(!hpaAvailable)('hpa client → new server', () => {
       const result = await runHpaClient(port, `put ${name}.bin hpa-put-${name}.bin`, clientRoot);
       expect(result.code).toBe(0);
       const expected = fixtures[name];
-      const actual = await readWhenComplete(join(writeRoot, `hpa-put-${name}.bin`), expected.length);
+      const actual = await readWhenComplete(path.join(writeRoot, `hpa-put-${name}.bin`), expected.length);
       expect(Buffer.compare(actual, expected)).toBe(0);
     } finally {
       await server.close();
@@ -190,8 +190,8 @@ describe.skipIf(!hpaAvailable)('new client → hpa server', () => {
     const client = new tftp.Client({ host: '127.0.0.1', port, windowSize: 1 });
 
     try {
-      const localPath = join(clientRoot, `ts-get-${name}.bin`);
-      await client.asyncGet(join(serverRoot, `${name}.bin`), localPath);
+      const localPath = path.join(clientRoot, `ts-get-${name}.bin`);
+      await client.asyncGet(path.join(serverRoot, `${name}.bin`), localPath);
       const actual = await readFile(localPath);
       expect(Buffer.compare(actual, fixtures[name])).toBe(0);
     } finally {
@@ -201,14 +201,14 @@ describe.skipIf(!hpaAvailable)('new client → hpa server', () => {
 
   test.each(fixtureKeys)('uploads "%s.bin" to tftp-hpa server', async (name) => {
     const port = allocPort();
-    const writeRoot = join(scratchRoot, `ts-put-${name}`);
+    const writeRoot = path.join(scratchRoot, `ts-put-${name}`);
     await mkdir(writeRoot, { recursive: true });
     const handle = await startHpaServer(writeRoot, port);
     const client = new tftp.Client({ host: '127.0.0.1', port, windowSize: 1 });
 
     try {
-      const remote = join(writeRoot, `ts-put-${name}.bin`);
-      await client.asyncPut(join(clientRoot, `${name}.bin`), remote);
+      const remote = path.join(writeRoot, `ts-put-${name}.bin`);
+      await client.asyncPut(path.join(clientRoot, `${name}.bin`), remote);
       const expected = fixtures[name];
       const actual = await readWhenComplete(remote, expected.length);
       expect(Buffer.compare(actual, expected)).toBe(0);
@@ -223,8 +223,8 @@ describe.skipIf(!hpaAvailable)('new client → hpa server', () => {
     const client = new tftp.Client({ blockSize: 1024, host: '127.0.0.1', port, windowSize: 1 });
 
     try {
-      const localPath = join(clientRoot, 'opt-get-1024.bin');
-      await client.asyncGet(join(serverRoot, 'multiBlock.bin'), localPath);
+      const localPath = path.join(clientRoot, 'opt-get-1024.bin');
+      await client.asyncGet(path.join(serverRoot, 'multiBlock.bin'), localPath);
       const actual = await readFile(localPath);
       expect(Buffer.compare(actual, fixtures.multiBlock)).toBe(0);
     } finally {
@@ -234,14 +234,14 @@ describe.skipIf(!hpaAvailable)('new client → hpa server', () => {
 
   test('PUT with blockSize=1024 round-trips a multi-block payload', async () => {
     const port = allocPort();
-    const writeRoot = join(scratchRoot, 'opt-put-1024');
+    const writeRoot = path.join(scratchRoot, 'opt-put-1024');
     await mkdir(writeRoot, { recursive: true });
     const handle = await startHpaServer(writeRoot, port);
     const client = new tftp.Client({ blockSize: 1024, host: '127.0.0.1', port, windowSize: 1 });
 
     try {
-      const remote = join(writeRoot, 'opt-put-1024.bin');
-      await client.asyncPut(join(clientRoot, 'multiBlock.bin'), remote);
+      const remote = path.join(writeRoot, 'opt-put-1024.bin');
+      await client.asyncPut(path.join(clientRoot, 'multiBlock.bin'), remote);
       const actual = await readWhenComplete(remote, fixtures.multiBlock.length);
       expect(Buffer.compare(actual, fixtures.multiBlock)).toBe(0);
     } finally {
@@ -255,8 +255,8 @@ describe.skipIf(!hpaAvailable)('new client → hpa server', () => {
     const client = new tftp.Client({ blockSize: 8192, host: '127.0.0.1', port, windowSize: 1 });
 
     try {
-      const localPath = join(clientRoot, 'opt-get-8192.bin');
-      await client.asyncGet(join(serverRoot, 'large.bin'), localPath);
+      const localPath = path.join(clientRoot, 'opt-get-8192.bin');
+      await client.asyncGet(path.join(serverRoot, 'large.bin'), localPath);
       const actual = await readFile(localPath);
       expect(Buffer.compare(actual, fixtures.large)).toBe(0);
     } finally {
@@ -270,7 +270,7 @@ describe.skipIf(!hpaAvailable)('new client → hpa server', () => {
     const client = new tftp.Client({ host: '127.0.0.1', port, timeout: 7, windowSize: 1 });
 
     try {
-      const transfer = client.get(join(serverRoot, 'small.bin'));
+      const transfer = client.get(path.join(serverRoot, 'small.bin'));
       const closed = once(transfer, 'close');
       const [stats] = await once(transfer, 'stats');
       const actual = await readTransfer(transfer.body);
@@ -285,13 +285,13 @@ describe.skipIf(!hpaAvailable)('new client → hpa server', () => {
 
   test('PUT negotiates timeout with tftp-hpa server', async () => {
     const port = allocPort();
-    const writeRoot = join(scratchRoot, 'opt-put-timeout');
+    const writeRoot = path.join(scratchRoot, 'opt-put-timeout');
     await mkdir(writeRoot, { recursive: true });
     const handle = await startHpaServer(writeRoot, port);
     const client = new tftp.Client({ host: '127.0.0.1', port, timeout: 7, windowSize: 1 });
 
     try {
-      const remote = join(writeRoot, 'opt-put-timeout.bin');
+      const remote = path.join(writeRoot, 'opt-put-timeout.bin');
       const transfer = client.put(remote, { size: fixtures.small.length });
       let transferStats: { timeout: number } | undefined; // oxlint-disable-line init-declarations
 

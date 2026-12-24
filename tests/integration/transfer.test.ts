@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { buffer as readBuffer } from 'node:stream/consumers';
 import { setTimeout } from 'node:timers/promises';
@@ -81,20 +81,20 @@ const splitPayloadAfterSignal = (firstChunk: Buffer, signal: Promise<void>, seco
 };
 
 beforeAll(async () => {
-  scratchRoot = await mkdtemp(join(tmpdir(), 'tftp-tests-'));
-  serverRoot = join(scratchRoot, 'server');
-  clientRoot = join(scratchRoot, 'client');
+  scratchRoot = await mkdtemp(path.join(tmpdir(), 'tftp-tests-'));
+  serverRoot = path.join(scratchRoot, 'server');
+  clientRoot = path.join(scratchRoot, 'client');
   await mkdir(serverRoot, { recursive: true });
   await mkdir(clientRoot, { recursive: true });
-  await mkdir(join(serverRoot, 'subdir'), { recursive: true });
+  await mkdir(path.join(serverRoot, 'subdir'), { recursive: true });
 
   for (const [name, contents] of Object.entries(fixtures)) {
-    await writeFile(join(serverRoot, `${name}.bin`), contents);
-    await writeFile(join(clientRoot, `${name}.bin`), contents);
+    await writeFile(path.join(serverRoot, `${name}.bin`), contents);
+    await writeFile(path.join(clientRoot, `${name}.bin`), contents);
   }
 
-  await writeFile(join(serverRoot, 'exact-multiple.bin'), exactMultipleFixture);
-  await writeFile(join(clientRoot, 'exact-multiple.bin'), exactMultipleFixture);
+  await writeFile(path.join(serverRoot, 'exact-multiple.bin'), exactMultipleFixture);
+  await writeFile(path.join(clientRoot, 'exact-multiple.bin'), exactMultipleFixture);
 });
 
 afterAll(async () => {
@@ -108,7 +108,7 @@ describe('stream-first client/server transfers', () => {
     const port = allocPort();
     const server = await startServer({ port, root: serverRoot, windowSize: 1 });
     const client = new tftp.Client({ host: '127.0.0.1', port, windowSize: 1 });
-    const localPath = join(clientRoot, `get-${name}.bin`);
+    const localPath = path.join(clientRoot, `get-${name}.bin`);
 
     try {
       await client.asyncGet(`${name}.bin`, localPath);
@@ -122,16 +122,16 @@ describe('stream-first client/server transfers', () => {
 
   test.each(fixtureKeys)('default serve uploads "%s.bin" intact', async (name) => {
     const port = allocPort();
-    const writeRoot = join(scratchRoot, `uploads-${name}`);
+    const writeRoot = path.join(scratchRoot, `uploads-${name}`);
     await mkdir(writeRoot, { recursive: true });
     const server = await startServer({ port, root: writeRoot, windowSize: 1 });
     const client = new tftp.Client({ host: '127.0.0.1', port, windowSize: 1 });
     const remote = `up-${name}.bin`;
 
     try {
-      await client.asyncPut(join(clientRoot, `${name}.bin`), remote);
+      await client.asyncPut(path.join(clientRoot, `${name}.bin`), remote);
       const expected = fixtures[name];
-      const written = await readWhenComplete(join(writeRoot, remote), expected.length);
+      const written = await readWhenComplete(path.join(writeRoot, remote), expected.length);
       expect(Buffer.compare(written, expected)).toBe(0);
     } finally {
       await waitForSettledError(server.close());
@@ -156,7 +156,7 @@ describe('stream-first client/server transfers', () => {
 
   test('asyncPut defaults the remote path to the local path and still accepts options only as the third argument', async () => {
     const port = allocPort();
-    const writeRoot = join(scratchRoot, 'same-name-upload');
+    const writeRoot = path.join(scratchRoot, 'same-name-upload');
     await mkdir(writeRoot, { recursive: true });
     const server = await startServer({ port, root: writeRoot, windowSize: 1 });
     const client = new tftp.Client({ host: '127.0.0.1', port, windowSize: 1 });
@@ -166,7 +166,7 @@ describe('stream-first client/server transfers', () => {
         await client.asyncPut('small.bin', undefined, { userExtensions: { trace: 'upload' } });
       });
 
-      const actual = await readWhenComplete(join(writeRoot, 'small.bin'), fixtures.small.length);
+      const actual = await readWhenComplete(path.join(writeRoot, 'small.bin'), fixtures.small.length);
       expect(Buffer.compare(actual, fixtures.small)).toBe(0);
     } finally {
       await waitForSettledError(server.close());
@@ -236,7 +236,7 @@ describe('stream-first client/server transfers', () => {
 
   test('put sends stream sources', async () => {
     const port = allocPort();
-    const writeRoot = join(scratchRoot, 'iterable-put');
+    const writeRoot = path.join(scratchRoot, 'iterable-put');
     await mkdir(writeRoot, { recursive: true });
     const server = await startServer({ port, root: writeRoot, windowSize: 1 });
     const client = new tftp.Client({ host: '127.0.0.1', port, windowSize: 1 });
@@ -253,7 +253,7 @@ describe('stream-first client/server transfers', () => {
 
       await transfer.send(splitPayload(payload, 4));
 
-      const written = await readWhenComplete(join(writeRoot, 'iterable.bin'), payload.length);
+      const written = await readWhenComplete(path.join(writeRoot, 'iterable.bin'), payload.length);
       expect(transferStats?.size).toBe(payload.length);
       expect(Buffer.compare(written, payload)).toBe(0);
     } finally {
@@ -407,7 +407,7 @@ describe('stream-first client/server transfers', () => {
     const port = allocPort();
     const server = await startServer({ port, root: serverRoot, windowSize: 4 });
     const client = new tftp.Client({ host: '127.0.0.1', port, windowSize: 4 });
-    const localPath = join(clientRoot, 'windowed-large.bin');
+    const localPath = path.join(clientRoot, 'windowed-large.bin');
 
     try {
       await client.asyncGet('large.bin', localPath);
@@ -441,8 +441,10 @@ describe('stream-first client/server transfers', () => {
 
   test('put can be aborted mid-transfer', async () => {
     const port = allocPort();
-    const writeRoot = join(scratchRoot, 'abort-put');
+    const writeRoot = path.join(scratchRoot, 'abort-put');
     await mkdir(writeRoot, { recursive: true });
+    const original = path.join(writeRoot, 'abort-put.bin');
+    await writeFile(original, 'original');
     const server = await startServer({ port, root: writeRoot, windowSize: 1 });
     const client = new tftp.Client({ host: '127.0.0.1', port, windowSize: 1 });
     const firstChunk = Buffer.alloc(2048, 0xaa);
@@ -467,24 +469,26 @@ describe('stream-first client/server transfers', () => {
     } finally {
       await waitForSettledError(server.close());
     }
+    expect(await readFile(original, 'utf8')).toBe('original');
+    expect(await readdir(writeRoot)).toEqual(['abort-put.bin']);
   });
 
   test('exact-block-size files still transfer in both directions', async () => {
     const port = allocPort();
-    const writeRoot = join(scratchRoot, 'exact-multiple');
+    const writeRoot = path.join(scratchRoot, 'exact-multiple');
     await mkdir(writeRoot, { recursive: true });
-    await writeFile(join(writeRoot, 'exact-multiple.bin'), exactMultipleFixture);
+    await writeFile(path.join(writeRoot, 'exact-multiple.bin'), exactMultipleFixture);
     const server = await startServer({ port, root: writeRoot, windowSize: 1 });
     const client = new tftp.Client({ host: '127.0.0.1', port, windowSize: 1 });
-    const localPath = join(clientRoot, 'exact-download.bin');
+    const localPath = path.join(clientRoot, 'exact-download.bin');
 
     try {
       await client.asyncGet('exact-multiple.bin', localPath);
       const downloaded = await readFile(localPath);
       expect(Buffer.compare(downloaded, exactMultipleFixture)).toBe(0);
 
-      await client.asyncPut(join(clientRoot, 'exact-multiple.bin'), 'exact-upload.bin');
-      const uploaded = await readWhenComplete(join(writeRoot, 'exact-upload.bin'), exactMultipleFixture.length);
+      await client.asyncPut(path.join(clientRoot, 'exact-multiple.bin'), 'exact-upload.bin');
+      const uploaded = await readWhenComplete(path.join(writeRoot, 'exact-upload.bin'), exactMultipleFixture.length);
       expect(Buffer.compare(uploaded, exactMultipleFixture)).toBe(0);
     } finally {
       await server.close();
@@ -506,7 +510,7 @@ describe('stream-first client/server transfers', () => {
     }
 
     const putPort = allocPort();
-    const denyPutRoot = join(scratchRoot, 'deny-put');
+    const denyPutRoot = path.join(scratchRoot, 'deny-put');
     await mkdir(denyPutRoot, { recursive: true });
     const denyPutServer = await startServer({ denyPUT: true, port: putPort, root: denyPutRoot, windowSize: 1 });
     const denyPutClient = new tftp.Client({ host: '127.0.0.1', port: putPort });
@@ -540,7 +544,7 @@ describe('stream-first client/server transfers', () => {
     await server.listen();
 
     const client = new tftp.Client({ host: '127.0.0.1', port, windowSize: 1 });
-    const localPath = join(clientRoot, 'absolute-guard-get.bin');
+    const localPath = path.join(clientRoot, 'absolute-guard-get.bin');
     const payload = Buffer.from('still alive');
 
     try {
@@ -555,7 +559,7 @@ describe('stream-first client/server transfers', () => {
       expect(Buffer.compare(await readFile(localPath), fixtures.small)).toBe(0);
 
       await client.asyncPut(payload, 'safe.bin', { size: payload.length });
-      expect(Buffer.compare(await readWhenComplete(join(serverRoot, 'safe.bin'), payload.length), payload)).toBe(0);
+      expect(Buffer.compare(await readWhenComplete(path.join(serverRoot, 'safe.bin'), payload.length), payload)).toBe(0);
     } finally {
       await server.close();
     }
@@ -578,15 +582,15 @@ describe('stream-first client/server transfers', () => {
 
   test('windowed PUT still round-trips a large file', async () => {
     const port = allocPort();
-    const writeRoot = join(scratchRoot, 'windowed-put');
+    const writeRoot = path.join(scratchRoot, 'windowed-put');
     await mkdir(writeRoot, { recursive: true });
     const server = await startServer({ port, root: writeRoot, windowSize: 4 });
     const client = new tftp.Client({ host: '127.0.0.1', port, windowSize: 4 });
     const remote = 'windowed-large.bin';
 
     try {
-      await client.asyncPut(join(clientRoot, 'large.bin'), remote);
-      const written = await readWhenComplete(join(writeRoot, remote), fixtures.large.length);
+      await client.asyncPut(path.join(clientRoot, 'large.bin'), remote);
+      const written = await readWhenComplete(path.join(writeRoot, remote), fixtures.large.length);
       expect(Buffer.compare(written, fixtures.large)).toBe(0);
     } finally {
       await server.close();
@@ -595,9 +599,9 @@ describe('stream-first client/server transfers', () => {
 
   test('IPv6 loopback transfers work for GET and PUT', async () => {
     const port = allocPort();
-    const writeRoot = join(scratchRoot, 'ipv6');
+    const writeRoot = path.join(scratchRoot, 'ipv6');
     await mkdir(writeRoot, { recursive: true });
-    await writeFile(join(writeRoot, 'small.bin'), fixtures.small);
+    await writeFile(path.join(writeRoot, 'small.bin'), fixtures.small);
     const server = new tftp.Server({ host: '::1', port, root: writeRoot, windowSize: 1 });
     await server.listen();
     const client = new tftp.Client({ host: '::1', port, windowSize: 1 });
@@ -611,7 +615,7 @@ describe('stream-first client/server transfers', () => {
 
       const payload = Buffer.from('ipv6 upload');
       await client.asyncPut(payload, 'ipv6-upload.bin');
-      const written = await readWhenComplete(join(writeRoot, 'ipv6-upload.bin'), payload.length);
+      const written = await readWhenComplete(path.join(writeRoot, 'ipv6-upload.bin'), payload.length);
       expect(Buffer.compare(written, payload)).toBe(0);
     } finally {
       await server.close();
@@ -627,7 +631,7 @@ describe('stream-first client/server transfers', () => {
     const client = new tftp.Client({ host: '127.0.0.1', port, windowSize: 1 });
 
     try {
-      await captureError(client.asyncGet('small.bin', join(clientRoot, 'handler-fail.bin')));
+      await captureError(client.asyncGet('small.bin', path.join(clientRoot, 'handler-fail.bin')));
 
       const closeError = await captureError(server.close());
       expect(closeError).toBeDefined();
@@ -698,7 +702,7 @@ describe('stream-first client/server transfers', () => {
 
   test('asyncPut rejects when the source path is a directory', async () => {
     const port = allocPort();
-    const writeRoot = join(scratchRoot, 'dir-source');
+    const writeRoot = path.join(scratchRoot, 'dir-source');
     await mkdir(writeRoot, { recursive: true });
     const server = await startServer({ port, root: writeRoot, windowSize: 1 });
     const client = new tftp.Client({ host: '127.0.0.1', port, windowSize: 1 });
@@ -856,4 +860,53 @@ describe('stream-first client/server transfers', () => {
 
     await server.close();
   });
+});
+
+test('a missing GET preserves the previous destination and leaves the server usable', async () => {
+  const port = allocPort();
+  const server = await startServer({ port, root: serverRoot });
+  const client = new tftp.Client({ host: '127.0.0.1', port });
+  const local = path.join(clientRoot, 'replacement.bin');
+  try {
+    await writeFile(local, 'previous');
+    await expect(client.asyncGet('missing.ipxe', local)).rejects.toThrow();
+    expect(await readFile(local, 'utf8')).toBe('previous');
+    await expect(client.asyncGet('large.bin', local, { sha1: 'bad checksum' })).rejects.toThrow('Invalid SHA1');
+    expect(await readFile(local, 'utf8')).toBe('previous');
+    expect((await readdir(clientRoot)).filter((name) => name.endsWith('.part'))).toEqual([]);
+    await client.asyncGet('small.bin', local);
+    expect(await readFile(local)).toEqual(fixtures.small);
+  } finally {
+    await waitForSettledError(server.close());
+  }
+});
+
+test('paused clients and servers drain all queued bytes before EOF', async () => {
+  const port = allocPort();
+  const payload = Buffer.alloc(409_600, 0xab);
+  const getSent = Promise.withResolvers<undefined>();
+  const putSent = Promise.withResolvers<undefined>();
+  const uploads: Buffer[] = [];
+  const server = new tftp.Server({ host: '127.0.0.1', port, root: serverRoot, windowSize: 4 }, async (request) => {
+    if (request.method === 'GET') {
+      await request.respond(payload);
+      getSent.resolve(undefined);
+    } else {
+      await putSent.promise;
+      uploads.push(await request.readAll());
+    }
+  });
+  await server.listen();
+  const client = new tftp.Client({ host: '127.0.0.1', port, windowSize: 4 });
+  try {
+    const download = client.get('large-download');
+    download.body.pause();
+    await getSent.promise;
+    expect(await readTransfer(download.body)).toEqual(payload);
+    await client.asyncPut(payload, 'large-upload');
+  } finally {
+    putSent.resolve(undefined);
+    await server.close();
+  }
+  expect(uploads).toEqual([payload]);
 });

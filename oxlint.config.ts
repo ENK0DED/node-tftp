@@ -15,6 +15,12 @@ export default defineConfig({
     typeAware: true,
     typeCheck: true,
   },
+  overrides: [
+    {
+      files: ['examples/**/*.ts'],
+      rules: { 'node/no-top-level-await': 'off' },
+    },
+  ],
   plugins: ['eslint', 'import', 'node', 'oxc', 'promise', 'typescript', 'unicorn'],
   rules: {
     'eslint/capitalized-comments': 'off',
@@ -41,6 +47,7 @@ export default defineConfig({
     'oxc/no-rest-spread-properties': 'off',
     'promise/prefer-await-to-callbacks': 'off',
     'typescript/consistent-type-definitions': ['warn', 'type'],
+    'typescript/explicit-member-accessibility': ['error', { accessibility: 'no-public' }],
     'typescript/explicit-function-return-type': 'off',
     'typescript/explicit-module-boundary-types': 'off',
     'typescript/prefer-readonly-parameter-types': 'off',

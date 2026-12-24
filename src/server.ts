@@ -1,13 +1,13 @@
 import { createSocket } from 'node:dgram';
 import type { RemoteInfo, Socket } from 'node:dgram';
 import { EventEmitter, once } from 'node:events';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import type { Readable } from 'node:stream';
 
 import type { CurrentTransfers, ErrorWithCode, SocketFamily, TransferSource, TransferStats, UserExtensions, UserExtensionsInput } from '../types/index.js';
-import { resolveSource, safeUnlink, toError, toErrorWithCode, waitForSocketBind } from './helpers.js';
+import { receiveFile, resolveSource, toError, toErrorWithCode, waitForSocketBind } from './helpers.js';
 import { MAX_REQUEST_BYTES } from './protocol/constants.js';
 import { EACCESS, EBADMSG, EBADNAME, EBADOP, EIO, ENOENT, ENOGET, ENOPUT } from './protocol/errors.js';
 import { Helper } from './protocol/request.js';
@@ -111,86 +111,22 @@ const serveFileGet = async (filename: string, req: GetStream, res: PutStream) =>
   } catch (error) {
     const resolvedError = toErrorWithCode(error);
 
-    req.on('abort', () => {
-      req.emit('error', resolvedError);
-    });
-
     req.abort(getAbortError(resolvedError, true));
     return;
   }
 
-  let aborted = false;
-
-  const rs = createReadStream(filename)
-    .on('data', (chunk: Buffer) => {
-      req.emit('progress', chunk.length);
-    })
-    .on('error', (error) => {
-      const resolvedError = toErrorWithCode(error);
-
-      req.on('abort', () => {
-        aborted = true;
-        req.emit('error', resolvedError);
-      });
-
-      req.abort(getAbortError(resolvedError, true));
-    });
-
-  req.on('error', () => {
-    if (!aborted) {
-      rs.destroy();
-    }
+  const rs = createReadStream(filename);
+  rs.on('data', (chunk: Buffer) => {
+    req.emit('progress', chunk.length);
   });
-
+  rs.once('error', (error) => {
+    req.abort(getAbortError(toErrorWithCode(error), true));
+  });
+  req.once('close', () => {
+    rs.destroy();
+  });
   res.setSize(fileStats.size);
   rs.pipe(res);
-};
-
-const serveFilePut = (filename: string, req: GetStream) => {
-  const ws = createWriteStream(filename);
-  let open = false;
-  let destroyOnOpen = false;
-  let aborted = false;
-
-  const cleanupAndDestroy = () => {
-    ws.on('close', async () => {
-      await safeUnlink(filename, true);
-    });
-    ws.destroy();
-  };
-
-  req.on('error', () => {
-    if (aborted) {
-      return;
-    }
-
-    if (open) {
-      cleanupAndDestroy();
-    } else {
-      destroyOnOpen = true;
-    }
-  });
-
-  ws.on('error', (error) => {
-    req.on('abort', async () => {
-      await safeUnlink(filename, true);
-      aborted = true;
-      req.emit('error', error);
-    });
-
-    req.abort(getAbortError(error));
-  });
-
-  ws.on('open', () => {
-    if (destroyOnOpen) {
-      cleanupAndDestroy();
-      return;
-    }
-
-    open = true;
-  });
-
-  req.pipe(ws);
 };
 
 /**
@@ -258,6 +194,12 @@ export class ServerRequest extends EventEmitter<ServerRequestEvents> {
 
     if (this.method === 'PUT') {
       req.pause();
+    } else {
+      // A transport failure rejects both the request and a pending _write.
+      // Keep that writable error local even after the request has settled.
+      res.once('error', () => {
+        req.abort(EIO);
+      });
     }
   }
 
@@ -409,8 +351,12 @@ export class ServerRequest extends EventEmitter<ServerRequestEvents> {
       throw error;
     }
 
-    serveFilePut(resolvedPath, this.rawReq);
-    await this.done;
+    try {
+      await receiveFile(this.rawReq, resolvedPath, this.done);
+    } catch (error) {
+      this.rawReq.abort(getAbortError(toErrorWithCode(error)));
+      throw error;
+    }
   }
 
   /** Set response-side user-defined TFTP extensions for this request. */
@@ -450,7 +396,9 @@ const runServeTask = async (request: ServerRequest, requestHandler: ServerReques
     await requestHandler(request);
   } catch (error: unknown) {
     const resolvedError = toError(error);
-    failures.push(resolvedError);
+    // close() reports the first failure only. Avoid retaining every missing
+    // file request for the entire lifetime of a long-running server.
+    if (!failures.length) failures.push(resolvedError);
     request.abort(resolvedError.message);
     throw resolvedError;
   }

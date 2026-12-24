@@ -19,14 +19,10 @@ class Reader extends createReader(ClientRequest) {
 
 export class GetStream extends Readable {
   private readonly reader: Reader;
-  private readonly backlog: Buffer[];
-  private backpressure: boolean;
 
   // oxlint-disable-next-line eslint/max-params
   constructor(remote: string, globalOptions: ClientOptions, getOptions: GetTransferOptions = {}, clientRuntime?: ClientRuntime | Promise<ClientRuntime>) {
-    super();
-    this.backlog = [];
-    this.backpressure = false;
+    super({ highWaterMark: getOptions.highWaterMark });
 
     let sum: Hash | undefined; // oxlint-disable-line init-declarations
 
@@ -77,32 +73,12 @@ export class GetStream extends Readable {
         sum.update(data);
       }
 
-      if (this.backpressure) {
-        this.backlog.push(data);
-        return;
-      }
-
-      if (!this.push(data)) {
-        this.backpressure = true;
-      }
+      this.push(data);
     };
   }
 
-  _read() {
-    if (!this.backlog.length) {
-      this.backpressure = false;
-      return;
-    }
-
-    while (this.backlog.length) {
-      // oxlint-disable-next-line typescript/no-non-null-assertion
-      if (!this.push(this.backlog.shift()!)) {
-        return;
-      }
-    }
-
-    this.backpressure = false;
-  }
+  // The UDP reader pushes into Readable's queue, which drains before EOF.
+  _read() {} // oxlint-disable-line no-empty-function, class-methods-use-this
 
   abort(error: unknown) {
     this.reader.abort(error);

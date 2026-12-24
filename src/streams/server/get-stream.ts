@@ -24,8 +24,6 @@ export class GetStream extends Readable {
   closed: boolean;
   reader: Reader | undefined;
   private readonly currFiles?: CurrentTransfers;
-  private readonly backlog: Buffer[];
-  private backpressure: boolean;
   ps?: PutStream;
   method?: string;
   file!: string;
@@ -43,8 +41,6 @@ export class GetStream extends Readable {
     this.aborted = false;
     this.closed = false;
     this.reader = undefined;
-    this.backlog = [];
-    this.backpressure = false;
     this.onReady = noop;
 
     if (!currFiles || !helper || !message || !putStream) {
@@ -90,21 +86,8 @@ export class GetStream extends Readable {
     });
   }
 
-  _read() {
-    if (!this.backlog.length) {
-      this.backpressure = false;
-      return;
-    }
-
-    while (this.backlog.length) {
-      // oxlint-disable-next-line typescript/no-non-null-assertion
-      if (!this.push(this.backlog.shift()!)) {
-        return;
-      }
-    }
-
-    this.backpressure = false;
-  }
+  // The UDP reader pushes into Readable's queue, which drains before EOF.
+  _read() {} // oxlint-disable-line no-empty-function, class-methods-use-this
 
   abort(error: unknown) {
     if (this.aborted) {
@@ -159,7 +142,6 @@ export class GetStream extends Readable {
       currFiles.put.delete(this.file);
       // oxlint-disable-next-line unicorn/no-null
       this.push(null);
-      this.emit('close');
     };
 
     this.reader.onStats = (stats: TransferStats) => {
@@ -170,14 +152,7 @@ export class GetStream extends Readable {
     this.reader.onData = (data: Buffer) => {
       this.emit('progress', data.length);
 
-      if (this.backpressure) {
-        this.backlog.push(data);
-        return;
-      }
-
-      if (!this.push(data)) {
-        this.backpressure = true;
-      }
+      this.push(data);
     };
 
     await this.reader.start();

@@ -1,6 +1,5 @@
 import { lookup } from 'node:dns/promises';
 import { EventEmitter } from 'node:events';
-import { createWriteStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import type { Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -14,7 +13,7 @@ import type {
   TransferSource,
   TransferStats,
 } from '../types/index.js';
-import { resolveSource, safeUnlink, toError, toErrorWithCode } from './helpers.js';
+import { receiveFile, resolveSource, toError, toErrorWithCode } from './helpers.js';
 import { EIO } from './protocol/errors.js';
 import type { ClientOptions, ClientOptionsInput } from './protocol/utils.js';
 import { createOptions, normalizeFilename } from './protocol/utils.js';
@@ -338,19 +337,17 @@ export class Client {
     closed.catch(() => undefined);
 
     try {
-      await pipeline(transfer.body, typeof resolvedDestination === 'string' ? createWriteStream(resolvedDestination) : resolvedDestination);
-      await closed;
+      if (typeof resolvedDestination === 'string') {
+        await receiveFile(transfer.body, resolvedDestination, closed);
+      } else {
+        await pipeline(transfer.body, resolvedDestination);
+        await closed;
+      }
 
       if (!transferStats) {
         throw new Error('Transfer closed before stats were available');
       }
     } catch (error) {
-      const pathCleanup = typeof resolvedDestination === 'string' ? resolvedDestination : undefined;
-
-      if (pathCleanup) {
-        await safeUnlink(pathCleanup);
-      }
-
       transfer.close(EIO);
 
       try {

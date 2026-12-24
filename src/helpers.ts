@@ -1,8 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import type { Socket } from 'node:dgram';
 import { once } from 'node:events';
-import { createReadStream } from 'node:fs';
-import { stat, unlink } from 'node:fs/promises';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { rename, stat, unlink } from 'node:fs/promises';
+import path from 'node:path';
 import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 import type { ErrorWithCode, TransferSource } from '../types/index.js';
 
@@ -122,3 +125,21 @@ export const resolveSource = async (
 
 /** No-op function used as a default callback placeholder. */
 export const noop = () => undefined;
+
+// Keep the old file visible until both the protocol and the disk write finish.
+export const receiveFile = async (source: Readable, destination: string, done: Promise<unknown>) => {
+  const temp = path.join(path.dirname(destination), `.tftp-${randomUUID()}.part`);
+  const output = createWriteStream(temp, { flags: 'wx' });
+  let owned = false;
+  output.once('open', () => {
+    owned = true;
+  });
+  try {
+    await pipeline(source, output);
+    await done;
+    await rename(temp, destination);
+  } catch (error) {
+    if (owned) await safeUnlink(temp, true);
+    throw error;
+  }
+};

@@ -1,6 +1,6 @@
 // oxlint-disable unicorn/no-null
 import type { AckPacket, TransferStats } from '../../types/index.js';
-import { BLOCK_ROLLOVER, MAX_BLOCK } from './constants.js';
+import { BLOCK_ROLLOVER } from './constants.js';
 import type { Request } from './request.js';
 
 // oxlint-disable-next-line typescript/no-explicit-any
@@ -120,14 +120,9 @@ class Window {
   private readonly blockSize: number;
   private readonly windowSize: number;
   private readonly rollover: number;
-  private readonly rolloverFix: number;
   private block = 0;
-  private start = 1;
-  private end: number;
-  private pending: number;
   private eof = false;
-  private mayRollover = false;
-  private blocks: QueuedBlock[] = [];
+  private readonly blocks: QueuedBlock[] = [];
   private readonly timer: Retransmitter;
   private deferred: Deferred | null = null;
   private readonly sendBlockFn: WindowDeps['sendBlock'];
@@ -137,9 +132,6 @@ class Window {
     this.blockSize = blockSize;
     this.windowSize = windowSize;
     this.rollover = rollover;
-    this.rolloverFix = rollover === 0 ? 1 : 0;
-    this.end = windowSize;
-    this.pending = windowSize;
     this.timer = deps.createRetransmitter();
     this.sendBlockFn = deps.sendBlock;
   }
@@ -171,12 +163,7 @@ class Window {
     this.blocks.push({ block: this.block, data: block });
 
     this.eof = block.length < this.blockSize;
-    if (this.eof) {
-      this.end = this.block;
-    }
-
-    this.pending -= 1;
-    if (!this.pending || this.eof) {
+    if (this.blocks.length === this.windowSize || this.eof) {
       // oxlint-disable-next-line eslint-plugin-promise/avoid-new
       await new Promise<void>((resolve, reject) => {
         this.deferred = { reject, resolve };
@@ -188,47 +175,25 @@ class Window {
   }
 
   resume(block: number) {
-    if (!this.mayRollover && (block < this.start - 1 || block > this.end)) {
+    const index = this.blocks.findIndex((entry) => entry.block === block);
+    if (!this.deferred || index < 0) {
       return;
     }
 
     this.timer.reset();
+    this.blocks.splice(0, index + 1);
 
-    if (block !== this.end) {
-      if (block === this.start - 1) {
-        this.timer.start(this.retransmit);
-        this.sendWindow();
-      } else {
-        let dropCount = 0;
-
-        while (dropCount < this.blocks.length && this.blocks[dropCount].block !== block) {
-          dropCount += 1;
-        }
-
-        this.blocks.splice(0, dropCount + 1);
-      }
-    } else {
-      this.blocks = [];
+    // Non-final windows can refill after a cumulative ACK. At EOF there is
+    // no more input to trigger a send, so keep waiting for the last ACK.
+    if (this.eof && this.blocks.length > 0) {
+      this.timer.start(this.retransmit);
+      this.sendWindow();
+      return;
     }
 
-    this.start = this.block + 1;
-    if (this.start === BLOCK_ROLLOVER) {
-      this.start = this.rollover;
-    } else {
-      this.mayRollover = true;
-    }
-
-    this.end = this.block + this.windowSize;
-    if (this.end > MAX_BLOCK) {
-      this.end -= MAX_BLOCK + this.rolloverFix;
-    } else {
-      this.mayRollover = false;
-    }
-
-    this.pending = this.windowSize;
     const { deferred } = this;
     this.deferred = null;
-    deferred?.resolve();
+    deferred.resolve();
   }
 
   reject(error: Error) {
