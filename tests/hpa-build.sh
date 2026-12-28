@@ -13,19 +13,14 @@ OUT="$ROOT/.tftp-hpa-bin"
 CLIENT="$OUT/tftp"
 SERVER="$OUT/tftpd"
 MARKER="$OUT/.built-from-tag"
+# Pinned because the patch below matches this version's source.
+TAG="tftp-hpa-5.3"
 
 require_command() {
   if ! command -v "$1" >/dev/null 2>&1; then
     echo "Missing required command: $1" >&2
     exit 1
   fi
-}
-
-latest_tag() {
-  git ls-remote --tags --refs "$UPSTREAM_URL" "refs/tags/tftp-hpa-*" |
-    awk -F/ '{ print $3 }' |
-    sort -V |
-    tail -n 1
 }
 
 replace_text() {
@@ -74,7 +69,6 @@ apply_unprivileged_patch() {
 
 require_command curl
 require_command gcc
-require_command git
 require_command autoconf
 require_command autoheader
 require_command make
@@ -82,12 +76,6 @@ require_command perl
 require_command tar
 
 mkdir -p "$DOWNLOADS" "$OUT"
-
-TAG="$(latest_tag)"
-if [[ -z "$TAG" ]]; then
-  echo "Unable to determine latest tftp-hpa tag from $UPSTREAM_URL" >&2
-  exit 1
-fi
 
 SRC="$CACHE/$TAG"
 ARCHIVE="$DOWNLOADS/$TAG.tar.gz"
